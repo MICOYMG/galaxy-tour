@@ -140,13 +140,14 @@ export default function GalaxyCanvas({
           }
         });
       }
-      // Start fade earlier — overlap with scatter for smooth transition
+      // Let scatter develop further before fading galaxy particles,
+      // but KEEP background star curtain fully visible as the star system backdrop
       setTimeout(() => {
         if (sceneRef.current) {
           sceneRef.current.targetGalaxyOpacity = 0;
-          sceneRef.current.targetBgStarOpacity = 0;
+          sceneRef.current.targetBgStarOpacity = 1.0; // keep star curtain fully visible
         }
-      }, 400);
+      }, 800);
       return;
     }
 
@@ -258,13 +259,14 @@ export default function GalaxyCanvas({
       const delta = Math.min(clock.getDelta(), 0.1);
       const elapsed = clock.getElapsedTime();
 
-      // ── SMOOTH OPACITY TWEEN ── (slower fade for overlap)
-      const opacityLerpSpeed = 1.5;
+      // ── SMOOTH OPACITY TWEEN ──
+      // Use slower speed fading out, faster speed fading back in
+      const opacityLerpSpeed = state.isFadingBack ? 1.6 : 0.5;
       state.galaxyOpacity += (state.targetGalaxyOpacity - state.galaxyOpacity) * Math.min(opacityLerpSpeed * delta, 1);
       state.bgStarOpacity += (state.targetBgStarOpacity - state.bgStarOpacity) * Math.min(opacityLerpSpeed * delta, 1);
 
-      // ── SCATTER ANIMATION ── (smoother, slower escape)
-      const scatterLerpSpeed = 2.0;
+      // ── SCATTER ANIMATION ── (slower when dispersing, faster when converging back)
+      const scatterLerpSpeed = state.isFadingBack ? 1.5 : 0.7;
       state.currentScatter += (state.targetScatter - state.currentScatter) * Math.min(scatterLerpSpeed * delta, 1);
       if (state.galaxy) {
         updateGalaxyScatter(state.galaxy.material, state.currentScatter);
@@ -276,8 +278,8 @@ export default function GalaxyCanvas({
         (state.galaxy.starCurtain.material as THREE.PointsMaterial).opacity = state.bgStarOpacity * 0.95;
       }
 
-      // ── NOTIFY WHEN GALAXY IS HIDDEN ── (earlier trigger for smooth overlap)
-      if (state.isFadingToStar && !state.hiddenNotified && state.galaxyOpacity < 0.2 && state.currentScatter > 0.5) {
+      // ── NOTIFY WHEN GALAXY IS HIDDEN ── (trigger very early, let blur overlay bridge the gap)
+      if (state.isFadingToStar && !state.hiddenNotified && state.currentScatter > 0.35) {
         state.hiddenNotified = true;
         if (onGalaxyHidden) onGalaxyHidden();
       }
@@ -436,9 +438,9 @@ export default function GalaxyCanvas({
       state.camera.controls.update();
 
       // ── CAMERA SHAKE during scatter ──
-      // Only active during the initial galaxy expansion, NOT during star-zoom transitions.
-      // Any additive camera shake makes nearby star-curtain particles twitch violently.
-      if (state.currentScatter > 0.01 && !isFading) {
+      // Only active during the initial galaxy expansion, NOT during any fade transition.
+      // currentScatter > 0.06 avoids triggering at the tail of fade-back when isFading flips off.
+      if (state.currentScatter > 0.06 && !isFading) {
         const shakeAmt = state.currentScatter * (1.0 - state.currentScatter) * 0.08;
         const t = elapsed * 60;
         camera.camera.position.x += Math.sin(t * 1.7) * shakeAmt;

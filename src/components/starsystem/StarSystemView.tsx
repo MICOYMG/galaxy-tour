@@ -1,10 +1,70 @@
 import { useEffect, useRef } from "react";
 import * as THREE from "three";
-import { getStarSystemData } from "../../data/planetData";
+import { getStarSystemData, type AsteroidBelt } from "../../data/planetData";
+import { getStarSystemInfo } from "../../data/scienceArticles";
 
 interface StarSystemViewProps {
   starId: string;
   visible?: boolean;
+  lang?: "zh" | "en";
+  onPlanetClick?: (planetId: string) => void;
+  onStarClick?: () => void;
+}
+
+// ── Shared circular glow texture (prevents square-shaped particles) ──
+let _starCurtainTexture: THREE.CanvasTexture | null = null;
+function getStarCurtainTexture(): THREE.CanvasTexture {
+  if (_starCurtainTexture) return _starCurtainTexture;
+  const size = 256;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d")!;
+  const gradient = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+  gradient.addColorStop(0.0, "rgba(255,255,255,1)");
+  gradient.addColorStop(0.06, "rgba(255,255,255,0.9)");
+  gradient.addColorStop(0.18, "rgba(255,255,255,0.55)");
+  gradient.addColorStop(0.4, "rgba(255,255,255,0.12)");
+  gradient.addColorStop(0.7, "rgba(255,255,255,0.02)");
+  gradient.addColorStop(1.0, "rgba(255,255,255,0)");
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, size, size);
+  _starCurtainTexture = new THREE.CanvasTexture(canvas);
+  _starCurtainTexture.needsUpdate = true;
+  return _starCurtainTexture;
+}
+
+// ── Dense star curtain background (all particles behind origin, circular glow) ──
+function createStarCurtain(dotCount: number): THREE.Points {
+  const positions = new Float32Array(dotCount * 3);
+  const colors = new Float32Array(dotCount * 3);
+  // Camera at (0,4,14) → place all stars behind origin: z in [-55, -10]
+  const spreadXZ = 90;
+  const spreadY = 63;
+  const zMin = -55;
+  const zMax = -10;
+  for (let i = 0; i < dotCount; i++) {
+    positions[i * 3] = (Math.random() - 0.5) * spreadXZ;
+    positions[i * 3 + 1] = (Math.random() - 0.5) * spreadY;
+    positions[i * 3 + 2] = zMin + Math.random() * (zMax - zMin);
+    const temp = 0.3 + Math.random() * 0.7;
+    colors[i * 3] = temp * (0.8 + Math.random() * 0.2);
+    colors[i * 3 + 1] = temp * (0.75 + Math.random() * 0.2);
+    colors[i * 3 + 2] = temp * (0.7 + Math.random() * 0.3);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  const mat = new THREE.PointsMaterial({
+    size: 0.08,
+    map: getStarCurtainTexture(),
+    vertexColors: true,
+    transparent: true,
+    opacity: 0.75,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  return new THREE.Points(geo, mat);
 }
 
 // ── Constellation background data ──
@@ -147,6 +207,50 @@ function createOrbitTicks(radius: number, tickCount: number): THREE.LineSegments
   return new THREE.LineSegments(geo, mat);
 }
 
+// ── Asteroid belt ring (random particles in a donut) ──
+function createAsteroidBelt(belt: AsteroidBelt): THREE.Points {
+  const count = belt.particleCount;
+  const positions = new Float32Array(count * 3);
+  const colors = new Float32Array(count * 3);
+  const baseColor = new THREE.Color(belt.color);
+
+  for (let i = 0; i < count; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    // Bias towards inner edge (more realistic distribution)
+    const t = Math.random();
+    const radius = belt.innerRadius + (belt.outerRadius - belt.innerRadius) * Math.pow(t, 0.7);
+    // Thin vertical spread
+    const spreadY = (belt.outerRadius - belt.innerRadius) * 0.06;
+    const y = (Math.random() - 0.5) * spreadY;
+    // Add some scatter in the radial plane (not perfectly in-plane)
+    const scatterZ = (belt.outerRadius - belt.innerRadius) * 0.04;
+    const z = (Math.random() - 0.5) * scatterZ;
+    // Vary color slightly
+    const brightness = 0.5 + Math.random() * 0.5;
+    positions[i * 3] = Math.cos(angle) * radius + (Math.random() - 0.5) * 0.1;
+    positions[i * 3 + 1] = Math.sin(angle) * radius + (Math.random() - 0.5) * 0.1;
+    positions[i * 3 + 2] = z;
+    // Small random Z displacement for 3D feel
+    positions[i * 3 + 2] = y; // use Y for depth (Z towards camera)
+    colors[i * 3] = baseColor.r * brightness;
+    colors[i * 3 + 1] = baseColor.g * brightness;
+    colors[i * 3 + 2] = baseColor.b * brightness;
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  const mat = new THREE.PointsMaterial({
+    size: 0.04,
+    vertexColors: true,
+    transparent: true,
+    opacity: belt.opacity ?? 0.3,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  return new THREE.Points(geo, mat);
+}
+
 // ── Planet marker (circle outline + center dot) ──
 function createPlanetMarker(
   size: number,
@@ -190,6 +294,42 @@ function createPlanetMarker(
   return { group, ring, dot, fill };
 }
 
+// ── Moon marker (tiny dot orbiting planet) ──
+function createMoonMarker(parentPlanetSize: number): { group: THREE.Group; dot: THREE.Mesh } {
+  const group = new THREE.Group();
+  const moonSize = parentPlanetSize * 0.14;
+  const dotGeo = new THREE.CircleGeometry(moonSize, 12);
+  const dotMat = new THREE.MeshBasicMaterial({
+    color: 0xcccccc,
+    transparent: true,
+    opacity: 0.7,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const dot = new THREE.Mesh(dotGeo, dotMat);
+  group.add(dot);
+
+  // Subtle moon orbit ring
+  const orbitRadius = parentPlanetSize * 1.0;
+  const orbitGeo = new THREE.RingGeometry(orbitRadius * 0.95, orbitRadius * 1.05, 32);
+  const orbitMat = new THREE.MeshBasicMaterial({
+    color: 0x8899aa,
+    transparent: true,
+    opacity: 0.2,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const orbitRing = new THREE.Mesh(orbitGeo, orbitMat);
+  orbitRing.position.z = -0.001;
+  group.add(orbitRing);
+
+  // Position moon on orbit
+  dot.position.x = orbitRadius;
+  dot.position.z = 0.001;
+
+  return { group, dot };
+}
+
 // ── Radial grid lines ──
 function createRadialGrid(maxRadius: number, count: number): { group: THREE.Group; lines: THREE.Line[] } {
   const group = new THREE.Group();
@@ -214,9 +354,23 @@ function createRadialGrid(maxRadius: number, count: number): { group: THREE.Grou
   return { group, lines };
 }
 
-export default function StarSystemView({ starId, visible = true }: StarSystemViewProps) {
+export default function StarSystemView({ starId, visible = true, lang = "zh", onPlanetClick, onStarClick }: StarSystemViewProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const labelsRef = useRef<HTMLDivElement>(null);
+  const onPlanetClickRef = useRef(onPlanetClick);
+  const onStarClickRef = useRef(onStarClick);
+  const langRef = useRef(lang);
+
+  // Keep callback ref updated
+  useEffect(() => {
+    onPlanetClickRef.current = onPlanetClick;
+  }, [onPlanetClick]);
+  useEffect(() => {
+    onStarClickRef.current = onStarClick;
+  }, [onStarClick]);
+  useEffect(() => {
+    langRef.current = lang;
+  }, [lang]);
   const sceneDataRef = useRef<{
     renderer: THREE.WebGLRenderer;
     scene: THREE.Scene;
@@ -225,6 +379,7 @@ export default function StarSystemView({ starId, visible = true }: StarSystemVie
     starPoints: THREE.Points;
     starWires: THREE.LineSegments;
     starCoreMesh: THREE.Mesh;
+    starBaseSize: number;
     orbitLines: Array<{ line: THREE.Line; material: THREE.LineBasicMaterial; radius: number }>;
     planetObjects: Array<{
       group: THREE.Group;
@@ -237,10 +392,20 @@ export default function StarSystemView({ starId, visible = true }: StarSystemVie
       name: string;
       nameCN: string;
       distanceAU: number;
+      id: string;
+    }>;
+    moonObjects: Array<{
+      group: THREE.Group;
+      dot: THREE.Mesh;
+      parentPlanet: THREE.Group;
+      orbitRadius: number;
+      angle: number;
+      speed: number;
     }>;
     bgDots: THREE.Points;
     bgLines: THREE.LineSegments;
     radialLines: THREE.Line[];
+    asteroidBelts: Array<{ points: THREE.Points; belt: AsteroidBelt }>;
     animationId: number;
     startTime: number;
     lastTime: number;
@@ -270,11 +435,76 @@ export default function StarSystemView({ starId, visible = true }: StarSystemVie
     renderer.setClearColor(0x000000, 0);
     container.appendChild(renderer.domElement);
 
+    // Ensure canvas fills container (for proper hit detection)
+    renderer.domElement.style.position = "absolute";
+    renderer.domElement.style.top = "0";
+    renderer.domElement.style.left = "0";
+    renderer.domElement.style.width = "100%";
+    renderer.domElement.style.height = "100%";
+
+    // ── Planet click detection (screen-space proximity, on container div) ──
+    const handleContainerClick = (e: MouseEvent) => {
+      if (!sceneDataRef.current) return;
+      const sd = sceneDataRef.current;
+      if (sd.targetOpacity < 0.6) return;
+
+      const threshold = 45;
+      let minDist = Infinity;
+      let nearestId: string | null = null;
+
+      // Check proximity to planets
+      for (const pObj of sd.planetObjects) {
+        const pos = pObj.group.position.clone();
+        pos.project(sd.camera);
+        if (pos.z > 1) continue;
+
+        const sx = (pos.x * 0.5 + 0.5) * window.innerWidth;
+        const sy = (-pos.y * 0.5 + 0.5) * window.innerHeight;
+        const dx = e.clientX - sx;
+        const dy = e.clientY - sy;
+        const dist = Math.sqrt(dx * dx + dy * dy);
+
+        if (dist < minDist && dist < threshold) {
+          minDist = dist;
+          nearestId = pObj.id;
+        }
+      }
+
+      // Check proximity to central star (at origin, projected to screen center)
+      const starPos = new THREE.Vector3(0, 0, 0);
+      starPos.project(sd.camera);
+      if (starPos.z < 1) {
+        const sx = (starPos.x * 0.5 + 0.5) * window.innerWidth;
+        const sy = (-starPos.y * 0.5 + 0.5) * window.innerHeight;
+        const dx = e.clientX - sx;
+        const dy = e.clientY - sy;
+        const starDist = Math.sqrt(dx * dx + dy * dy);
+        const starThreshold = 55;
+        if (starDist < starThreshold && (!nearestId || starDist < minDist)) {
+          // Clicked on the central star
+          onStarClickRef.current?.();
+          return;
+        }
+      }
+
+      if (nearestId && onPlanetClickRef.current) {
+        onPlanetClickRef.current(nearestId);
+      }
+    };
+
+    // Always add listener on container (more reliable than canvas)
+    container.addEventListener("click", handleContainerClick);
+    renderer.domElement.style.cursor = "pointer";
+
     // ── Scene + Camera ──
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 200);
     camera.position.set(0, 4, 14);
     camera.lookAt(0, 0, 0);
+
+    // ── Dense background star curtain ── (always visible, independent backdrop)
+    const starCurtain = createStarCurtain(8000);
+    scene.add(starCurtain);
 
     // ── Constellation background ──
     const { dots: bgDots, lines: bgLines } = createConstellationField(30, 400, 60);
@@ -310,6 +540,14 @@ export default function StarSystemView({ starId, visible = true }: StarSystemVie
       nameCN: string;
       distanceAU: number;
     }> = [];
+    const moonObjects: Array<{
+      group: THREE.Group;
+      dot: THREE.Mesh;
+      parentPlanet: THREE.Group;
+      orbitRadius: number;
+      angle: number;
+      speed: number;
+    }> = [];
 
     for (const planet of systemData.planets) {
       const orbitR = planet.orbitRadius * 0.85;
@@ -340,6 +578,7 @@ export default function StarSystemView({ starId, visible = true }: StarSystemVie
         name: planet.name,
         nameCN: planet.nameCN,
         distanceAU: planet.distanceAU,
+        id: planet.id,
       });
 
       // Saturn-like ring indicator
@@ -356,14 +595,40 @@ export default function StarSystemView({ starId, visible = true }: StarSystemVie
         satRing.rotation.x = Math.PI / 2.5;
         pGroup.add(satRing);
       }
+
+      // Moon markers for planets with moons
+      const moonCount = planet.moons;
+      for (let m = 0; m < Math.min(moonCount, 4); m++) {
+        const { group: mGroup, dot: mDot } = createMoonMarker(pSize);
+        mGroup.position.z = 0.001;
+        pGroup.add(mGroup);
+        moonObjects.push({
+          group: mGroup,
+          dot: mDot,
+          parentPlanet: pGroup,
+          orbitRadius: pSize * 1.0,
+          angle: m * (Math.PI * 2 / Math.min(moonCount, 4)),
+          speed: 1.5 + Math.random() * 2.0,
+        });
+      }
+    }
+
+    // ── Asteroid belts ──
+    const asteroidBelts: Array<{ points: THREE.Points; belt: AsteroidBelt }> = [];
+    if (systemData.asteroidBelts) {
+      for (const belt of systemData.asteroidBelts) {
+        const beltPoints = createAsteroidBelt(belt);
+        scene.add(beltPoints);
+        asteroidBelts.push({ points: beltPoints, belt });
+      }
     }
 
     // ── Scene data ──
     const sceneData = {
       renderer, scene, camera,
-      starGroup, starPoints, starWires, starCoreMesh,
-      orbitLines, planetObjects,
-      bgDots, bgLines, radialLines,
+      starGroup, starPoints, starWires, starCoreMesh, starBaseSize: starSize,
+      orbitLines, planetObjects, moonObjects,
+      bgDots, bgLines, radialLines, starCurtain, asteroidBelts,
       animationId: 0,
       startTime: performance.now(),
       lastTime: performance.now(),
@@ -445,6 +710,11 @@ export default function StarSystemView({ starId, visible = true }: StarSystemVie
         }
       });
 
+      // Background star curtain: always visible, slow drift
+      (starCurtain.material as THREE.PointsMaterial).opacity = 0.75 * opa;
+      starCurtain.rotation.y += dt * 0.00003;
+      starCurtain.rotation.x += dt * 0.00001;
+
       // Background constellation: fade in
       (bgDots.material as THREE.PointsMaterial).opacity = 0.6 * opa * easeAsm;
       (bgLines.material as THREE.LineBasicMaterial).opacity = 0.12 * opa * easeAsm;
@@ -452,6 +722,21 @@ export default function StarSystemView({ starId, visible = true }: StarSystemVie
       // Radial lines: fade in
       for (const rLine of radialLines) {
         (rLine.material as THREE.LineBasicMaterial).opacity = 0.15 * opa * easeAsm;
+      }
+
+      // Moon animation: orbit around their parent planets
+      for (const moon of moonObjects) {
+        moon.angle += moon.speed * dtSec * easeAsm;
+        moon.dot.position.x = Math.cos(moon.angle) * moon.orbitRadius;
+        moon.dot.position.y = Math.sin(moon.angle) * moon.orbitRadius;
+        (moon.dot.material as THREE.MeshBasicMaterial).opacity = 0.7 * opa * easeAsm;
+      }
+
+      // Asteroid belts: gentle rotation, opacity synced
+      for (const beltObj of asteroidBelts) {
+        beltObj.points.rotation.z += dtSec * 0.02 * easeAsm;
+        (beltObj.points.material as THREE.PointsMaterial).opacity =
+          (beltObj.belt.opacity ?? 0.3) * opa * easeAsm;
       }
 
       renderer.render(scene, camera);
@@ -468,6 +753,7 @@ export default function StarSystemView({ starId, visible = true }: StarSystemVie
 
     // ── Cleanup ──
     return () => {
+      container.removeEventListener("click", handleContainerClick);
       cancelAnimationFrame(sceneData.animationId);
       window.removeEventListener("resize", onResize);
 
@@ -508,6 +794,7 @@ export default function StarSystemView({ starId, visible = true }: StarSystemVie
       const h = window.innerHeight;
 
       let html = "";
+      const isZh = langRef.current === "zh";
 
       // ── Orbit line labels (at 3 o'clock position of each ring) ──
       for (let i = 0; i < sd.orbitLines.length; i++) {
@@ -545,6 +832,49 @@ export default function StarSystemView({ starId, visible = true }: StarSystemVie
         }
       }
 
+      // ── Central star label ──
+      const starScreenPos = new THREE.Vector3(0, 0, 0);
+      starScreenPos.project(sd.camera);
+      if (starScreenPos.z < 1) {
+        const sx = (starScreenPos.x * 0.5 + 0.5) * w;
+        // Compute the screen-space bottom of the star model (accounting for current scale)
+        const starRadius = sd.starBaseSize * sd.starGroup.scale.y;
+        const starBottom = new THREE.Vector3(0, -starRadius, 0);
+        starBottom.project(sd.camera);
+        const syBottom = (-starBottom.y * 0.5 + 0.5) * h;
+        const starLabelTop = syBottom + 12; // 12px padding below star model
+        const starOpa = sd.opacity * sd.assembleProgress;
+        const sysData = getStarSystemData(starId);
+        const sysInfo = getStarSystemInfo(starId);
+        // For solar system, use "Sun/太阳" instead of "Solar System/太阳系"
+        const starLabelName = starId === "solar"
+          ? (isZh ? "太阳" : "Sun")
+          : (isZh
+            ? (sysInfo?.nameCN || sysData?.starName || "")
+            : (sysData?.starName || sysInfo?.name || ""));
+        html += `
+          <div style="
+            position: absolute;
+            left: ${sx}px;
+            top: ${starLabelTop}px;
+            transform: translateX(-50%);
+            pointer-events: none;
+            white-space: nowrap;
+            opacity: ${starOpa * 0.9};
+            transition: opacity 0.3s;
+          ">
+            <span style="
+              font-family: ${isZh ? "'Noto Sans SC', sans-serif" : "'Orbitron', monospace"};
+              font-size: ${isZh ? "14px" : "12px"};
+              font-weight: 700;
+              letter-spacing: ${isZh ? "0.08em" : "0.2em"};
+              text-transform: ${isZh ? "none" : "uppercase"};
+              color: rgba(255,180,120,0.75);
+              text-shadow: 0 0 16px rgba(232,80,58,0.4), 0 0 32px rgba(220,60,30,0.15);
+            ">${starLabelName}</span>
+          </div>`;
+      }
+
       // ── Planet labels ──
       for (const pObj of sd.planetObjects) {
         const pos = pObj.group.position.clone();
@@ -555,6 +885,11 @@ export default function StarSystemView({ starId, visible = true }: StarSystemVie
 
         if (pos.z < 1) {
           const labelOpa = sd.opacity * sd.assembleProgress;
+          const labelName = isZh ? pObj.nameCN : pObj.name;
+          const fontFamily = isZh ? "'Noto Sans SC', sans-serif" : "'Orbitron', monospace";
+          const fontSize = isZh ? "11px" : "9px";
+          const letterSpacing = isZh ? "0.05em" : "0.15em";
+          const textTransform = isZh ? "none" : "uppercase";
           html += `
             <div style="
               position: absolute;
@@ -567,19 +902,13 @@ export default function StarSystemView({ starId, visible = true }: StarSystemVie
               transition: opacity 0.3s;
             ">
               <span style="
-                font-family: 'Orbitron', monospace;
-                font-size: 9px;
-                letter-spacing: 0.15em;
-                text-transform: uppercase;
+                font-family: ${fontFamily};
+                font-size: ${fontSize};
+                letter-spacing: ${letterSpacing};
+                text-transform: ${textTransform};
                 color: rgba(140,170,200,0.7);
                 text-shadow: 0 0 8px rgba(100,150,200,0.3);
-              ">${pObj.name}</span>
-              <span style="
-                font-family: 'Noto Sans SC', sans-serif;
-                font-size: 10px;
-                color: rgba(180,190,210,0.55);
-                margin-left: 6px;
-              ">${pObj.nameCN}</span>
+              ">${labelName}</span>
             </div>`;
         }
       }
@@ -607,9 +936,9 @@ export default function StarSystemView({ starId, visible = true }: StarSystemVie
   }, [visible]);
 
   return (
-    <div className="absolute inset-0 z-10" style={{ pointerEvents: "none" }}>
-      <div ref={containerRef} className="absolute inset-0" />
-      <div ref={labelsRef} className="absolute inset-0" />
+    <div className="absolute inset-0 z-10">
+      <div ref={containerRef} className="absolute inset-0" style={{ pointerEvents: "auto" }} />
+      <div ref={labelsRef} className="absolute inset-0" style={{ pointerEvents: "none" }} />
     </div>
   );
 }

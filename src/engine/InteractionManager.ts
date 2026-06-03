@@ -29,7 +29,7 @@ export function getVisibleLabels(
   const screenHeight = window.innerHeight;
 
   // Min screen distance between labels (pixels) to prevent overlap
-  const MIN_LABEL_SPACING = 120;
+  const MIN_LABEL_SPACING = 55;
 
   // Project the galactic core (origin) to screen coordinates
   const coreWorld = new THREE.Vector3(0, 0, 0);

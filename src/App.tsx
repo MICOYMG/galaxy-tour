@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback } from "react";
+import { useState, useRef, useCallback, useEffect } from "react";
 import type { CameraSetup } from "./engine/CameraController";
 import { useScreenProjection, VisibleLabel } from "./hooks/useScreenProjection";
 import StarLabel from "./components/galaxy/StarLabel";
@@ -6,9 +6,11 @@ import GalaxyCanvas from "./components/galaxy/GalaxyCanvas";
 import LoadingScreen from "./components/ui/LoadingScreen";
 import InfoPanel from "./components/ui/InfoPanel";
 import StarSystemView from "./components/starsystem/StarSystemView";
+import BlackHoleView from "./components/galaxy/BlackHoleView";
 import RadarWidget from "./components/galaxy/RadarWidget";
 
 type TransitionPhase = "idle" | "expanding" | "complete";
+type Lang = "zh" | "en";
 
 function App() {
   const [loading, setLoading] = useState(true);
@@ -17,9 +19,15 @@ function App() {
   const [selectedStar, setSelectedStar] = useState<string | null>(null);
   const [galaxyRotation, setGalaxyRotation] = useState(0);
   const [isLabelHovered, setIsLabelHovered] = useState(false);
+  const [hoveredLabelName, setHoveredLabelName] = useState("");
+  const [hoveredLabelNameCN, setHoveredLabelNameCN] = useState("");
   const [starTransitioning, setStarTransitioning] = useState(false);
   const [starSystemVisible, setStarSystemVisible] = useState(true);
   const [reverseWarping, setReverseWarping] = useState(false);
+  const [galaxyUIOpacity, setGalaxyUIOpacity] = useState(0);
+  const [selectedPlanetId, setSelectedPlanetId] = useState<string | null>(null);
+  const [lang, setLang] = useState<Lang>("zh");
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
   // Zoom animation states
   const [zoomToStarId, setZoomToStarId] = useState<string | null>(null);
@@ -28,6 +36,15 @@ function App() {
   const [showPanel, setShowPanel] = useState(false);
 
   const cameraRef = useRef<CameraSetup | null>(null);
+  const uiFadeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Fade in galaxy UI when loading finishes
+  useEffect(() => {
+    if (!loading) {
+      const timer = setTimeout(() => setGalaxyUIOpacity(1), 100);
+      return () => clearTimeout(timer);
+    }
+  }, [loading]);
 
   // When user clicks the red dot on loading screen
   const handleEnterClick = useCallback(() => {
@@ -39,17 +56,25 @@ function App() {
     setShowBlur(false);
     setShowPanel(false);
     setIsLabelHovered(false);
-    // Trigger reverse warp: galaxy contracts back, then LoadingScreen appears
-    setReverseWarping(true);
+    setSelectedPlanetId(null);
+    // Fade out galaxy UI first, then trigger reverse warp
+    setGalaxyUIOpacity(0);
+    if (uiFadeTimerRef.current) clearTimeout(uiFadeTimerRef.current);
+    uiFadeTimerRef.current = setTimeout(() => {
+      setReverseWarping(true);
+    }, 650);
   }, []);
 
   // Reverse warp finished → switch to idle state
   const handleReverseComplete = useCallback(() => {
+    if (uiFadeTimerRef.current) clearTimeout(uiFadeTimerRef.current);
+    setGalaxyUIOpacity(0);
     setReverseWarping(false);
     setTransitionPhase("idle");
     setLoading(true);
     setViewMode("galaxy");
     setSelectedStar(null);
+    setSelectedPlanetId(null);
     setZoomToStarId(null);
     setIsZooming(false);
   }, []);
@@ -60,6 +85,7 @@ function App() {
     setShowBlur(false);
     setShowPanel(false);
     setIsLabelHovered(false);
+    setSelectedPlanetId(null);
     setStarTransitioning(true);
 
     // Start BOTH reverse animations simultaneously:
@@ -68,15 +94,15 @@ function App() {
     setZoomToStarId(null);
     setStarSystemVisible(false);
 
-    // Wait for both animations to overlap smoothly (~1.6s)
-    // then switch viewMode to unmount StarSystemView cleanly
+    // Wait for exit animation (1.35s) + small buffer
+    // then switch viewMode to unmount cleanly
     setTimeout(() => {
       setViewMode("galaxy");
       setSelectedStar(null);
       setIsZooming(false);
       setStarTransitioning(false);
       setStarSystemVisible(true); // reset for next entry
-    }, 1600);
+    }, 1450);
   }, []);
 
   // Galaxy has faded invisible → safe to switch to starsystem
@@ -99,6 +125,22 @@ function App() {
     setStarTransitioning(false);
   }, []);
 
+  // Planet click — toggle selection (click same planet to deselect), expand sidebar
+  const handlePlanetClick = useCallback((planetId: string) => {
+    setSelectedPlanetId(prev => prev === planetId ? null : planetId);
+    setSidebarCollapsed(false);
+  }, []);
+
+  const handlePlanetDeselect = useCallback(() => {
+    setSelectedPlanetId(null);
+  }, []);
+
+  // Click central star in starsystem view → show star intro, expand sidebar
+  const handleStarCenterClick = useCallback(() => {
+    setSelectedPlanetId(null);
+    setSidebarCollapsed(false);
+  }, []);
+
   // Warp complete → show galaxy UI
   const handleWarpComplete = useCallback(() => {
     setTransitionPhase("complete");
@@ -119,6 +161,17 @@ function App() {
     setGalaxyRotation(rotation);
   }, []);
 
+  const handleLabelHover = useCallback((hovered: boolean, name?: string, nameCN?: string) => {
+    setIsLabelHovered(hovered);
+    if (hovered && name) {
+      setHoveredLabelName(name);
+      setHoveredLabelNameCN(nameCN || "");
+    } else if (!hovered) {
+      setHoveredLabelName("");
+      setHoveredLabelNameCN("");
+    }
+  }, []);
+
   const handleStarClick = useCallback(
     (starId: string) => {
       if (viewMode === "starsystem" || isZooming) return;
@@ -126,6 +179,7 @@ function App() {
       setStarTransitioning(true);
       setSelectedStar(starId);
       setIsZooming(true);
+      setSidebarCollapsed(false); // Expand sidebar when entering star system
       // Trigger zoom-in + fade-out in GalaxyCanvas
       setZoomToStarId(starId);
     },
@@ -152,13 +206,13 @@ function App() {
         onWarpComplete={handleWarpComplete}
       />
 
-      {/* Bloom overlay — fades in during starsystem mode */}
-      {(isZooming || viewMode === "starsystem") && (
+      {/* Subtle transition veil — only during zoom, removed once star system is settled */}
+      {isZooming && (
         <div
-          className="absolute inset-0 z-[5] pointer-events-none transition-opacity duration-700"
+          className="absolute inset-0 z-[5] pointer-events-none transition-opacity duration-1000"
           style={{
-            backdropFilter: "blur(6px) brightness(0.65)",
-            WebkitBackdropFilter: "blur(6px) brightness(0.65)",
+            backdropFilter: "blur(4px) brightness(0.75)",
+            WebkitBackdropFilter: "blur(4px) brightness(0.75)",
             opacity: showBlur ? 1 : 0,
           }}
         />
@@ -175,68 +229,103 @@ function App() {
       {/* UI elements shown after entry */}
       {!loading && (
         <>
-          {/* Star labels (only galaxy mode, not during transition or reverse warp) */}
-          {viewMode === "galaxy" && !isZooming && !starTransitioning && !reverseWarping &&
-            <>
-              {coreLabel && (
-                <StarLabel
-                  key="galactic-core"
-                  label={coreLabel}
-                  coreScreen={coreScreen}
-                  onClick={handleStarClick}
-                  onHoverChange={setIsLabelHovered}
-                />
-              )}
-              {visibleLabels.map((label: VisibleLabel) => (
-                <StarLabel
-                  key={label.entry.id}
-                  label={label}
-                  coreScreen={coreScreen}
-                  onClick={handleStarClick}
-                  onHoverChange={setIsLabelHovered}
-                />
-              ))}
-            </>}
+          {/* Galaxy UI wrapper with fade-in/out transition */}
+          <div
+            style={{
+              opacity: galaxyUIOpacity,
+              transition: "opacity 650ms ease-in-out",
+              pointerEvents: galaxyUIOpacity > 0.05 ? "auto" : "none",
+            }}
+          >
+            {/* Star labels (only galaxy mode, not during transition or reverse warp) */}
+            {viewMode === "galaxy" && !isZooming && !starTransitioning && !reverseWarping &&
+              <>
+                {coreLabel && (
+                  <StarLabel
+                    key="galactic-core"
+                    label={coreLabel}
+                    coreScreen={coreScreen}
+                    onClick={handleStarClick}
+                    onHoverChange={handleLabelHover}
+                  />
+                )}
+                {visibleLabels.map((label: VisibleLabel) => (
+                  <StarLabel
+                    key={label.entry.id}
+                    label={label}
+                    coreScreen={coreScreen}
+                    onClick={handleStarClick}
+                    onHoverChange={handleLabelHover}
+                  />
+                ))}
+              </>}
+
+            {/* Galaxy name at top-center — hidden during reverse warp */}
+            {viewMode === "galaxy" && !reverseWarping && (
+              <div className="absolute top-0 left-0 right-0 z-20 pointer-events-none flex flex-col items-center pt-5">
+                {lang === "zh" ? (
+                  <>
+                    <h1
+                      className="font-noto text-sm tracking-[0.25em] font-bold"
+                      style={{ color: "rgba(232,80,58,0.60)", textShadow: "0 0 12px rgba(220,60,30,0.25)" }}
+                    >
+                      银河系
+                    </h1>
+                  </>
+                ) : (
+                  <>
+                    <h1
+                      className="font-orbitron text-sm tracking-[0.35em] uppercase"
+                      style={{ color: "rgba(232,80,58,0.60)", textShadow: "0 0 12px rgba(220,60,30,0.25)" }}
+                    >
+                      MILKY WAY
+                    </h1>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Radar Widget — always visible, behavior adapts to viewMode */}
+          {!reverseWarping && (
+            <RadarWidget
+              visibleLabels={viewMode === "galaxy" ? visibleLabels : []}
+              coreScreen={coreScreen}
+              coreLabel={viewMode === "galaxy" ? coreLabel : null}
+              onReturn={viewMode === "galaxy" ? handleBackToStart : handleBackFromStar}
+              externalHoveredName={hoveredLabelName}
+              externalHoveredNameCN={hoveredLabelNameCN}
+            />
+          )}
 
           {/* Star System View — independent particle system (starsystem mode) */}
-          {viewMode === "starsystem" && selectedStar && (
-            <StarSystemView starId={selectedStar} visible={starSystemVisible} />
-          )}
-
-          {/* Galaxy name at top-center — hidden during reverse warp */}
-          {viewMode === "galaxy" && !reverseWarping && (
-            <div className="absolute top-0 left-0 right-0 z-20 pointer-events-none flex flex-col items-center pt-5">
-              <h1
-                className="font-orbitron text-sm tracking-[0.35em] uppercase"
-                style={{ color: "rgba(232,80,58,0.60)", textShadow: "0 0 12px rgba(220,60,30,0.25)" }}
-              >
-                MILKY WAY
-              </h1>
-              <span
-                className="font-noto text-[10px] tracking-wider mt-0.5"
-                style={{ color: "rgba(220,100,70,0.35)" }}
-              >
-                银河系
-              </span>
-            </div>
-          )}
-
-          {/* Spherical Radar Widget at bottom center */}
-          {viewMode === "galaxy" && !reverseWarping && (
-            <RadarWidget
-              visibleLabels={visibleLabels}
-              coreScreen={coreScreen}
-              coreLabel={coreLabel}
-              onReturn={handleBackToStart}
+          {viewMode === "starsystem" && selectedStar && selectedStar !== "galactic-core" && (
+            <StarSystemView
+              starId={selectedStar}
+              visible={starSystemVisible}
+              lang={lang}
+              onPlanetClick={handlePlanetClick}
+              onStarClick={handleStarCenterClick}
             />
+          )}
+
+          {/* Black Hole View — full-screen Sagittarius A* visualization */}
+          {viewMode === "starsystem" && selectedStar === "galactic-core" && (
+            <BlackHoleView visible={starSystemVisible} />
           )}
 
           {/* InfoPanel — fades in together with bloom */}
           <InfoPanel
             viewMode={viewMode}
             selectedStar={selectedStar}
-            onBack={handleBackFromStar}
             visible={showPanel}
+            selectedPlanetId={selectedPlanetId}
+            onPlanetSelect={handlePlanetClick}
+            onPlanetDeselect={handlePlanetDeselect}
+            lang={lang}
+            onLangChange={setLang}
+            sidebarCollapsed={sidebarCollapsed}
+            onSidebarCollapsedChange={setSidebarCollapsed}
           />
         </>
       )}

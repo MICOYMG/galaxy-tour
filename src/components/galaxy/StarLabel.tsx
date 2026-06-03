@@ -5,7 +5,7 @@ interface StarLabelProps {
   label: VisibleLabel;
   coreScreen: { x: number; y: number };
   onClick: (name: string) => void;
-  onHoverChange: (hovered: boolean) => void;
+  onHoverChange: (hovered: boolean, name?: string, nameCN?: string) => void;
 }
 
 /**
@@ -21,9 +21,6 @@ export default function StarLabel({ label, coreScreen, onClick, onHoverChange }:
   const prevParentHoverRef = useRef(false);
 
   const dotSize = 7;
-  const lineLength = 32;
-
-  const textOnLeft = label.screenPosition.x > window.innerWidth * 0.55;
 
   const accent = "#e8503a";
   const accentDim = "rgba(232,80,58,0.45)";
@@ -72,9 +69,9 @@ export default function StarLabel({ label, coreScreen, onClick, onHoverChange }:
     const isAnyHovered = hoverCountRef.current > 0;
     if (isAnyHovered !== prevParentHoverRef.current) {
       prevParentHoverRef.current = isAnyHovered;
-      onHoverChange(isAnyHovered);
+      onHoverChange(isAnyHovered, label.entry.name, label.entry.nameCN);
     }
-  }, [hovered, onHoverChange]);
+  }, [hovered, onHoverChange, label.entry.name, label.entry.nameCN]);
 
   // Check if this is the galactic core label or solar system (emphasized)
   const isCore = label.entry.isSpecial === "core";
@@ -89,9 +86,6 @@ export default function StarLabel({ label, coreScreen, onClick, onHoverChange }:
   const solarAccent = "#F59E0B";
   const solarAccentDim = "rgba(245,158,11,0.55)";
   const solarAccentGlow = "rgba(245,158,11,0.70)";
-
-  // Text offset direction from dot
-  const textOffsetX = textOnLeft ? -lineLength - 4 : lineLength + 4;
 
   // Core label: special rendering — text above the red dot, with extra clearance
   if (isCore) {
@@ -348,6 +342,8 @@ export default function StarLabel({ label, coreScreen, onClick, onHoverChange }:
     );
   }
 
+  const starLineLen = 30;
+
   return (
     <div className="absolute z-[15] pointer-events-none" style={{ left: 0, top: 0, width: "100%", height: "100%" }}>
       {/* SVG tech line from core TO the red dot */}
@@ -365,16 +361,6 @@ export default function StarLabel({ label, coreScreen, onClick, onHoverChange }:
           strokeWidth={hovered ? 1.2 : 0.6}
           strokeDasharray={hovered ? "4 3" : "6 8"}
           style={{ transition: "stroke 0.3s, stroke-width 0.3s" }}
-        />
-        {/* Tick marks along the line (halfway) */}
-        <line
-          x1={coreX + dx * 0.50 - 3}
-          y1={coreY + dy * 0.50}
-          x2={coreX + dx * 0.50 + 3}
-          y2={coreY + dy * 0.50}
-          stroke={hovered ? "rgba(232,80,58,0.40)" : "rgba(232,80,58,0.10)"}
-          strokeWidth={0.8}
-          style={{ transition: "stroke 0.3s" }}
         />
         {/* Distance text on the line at 55% position — only visible on hover */}
         <text
@@ -402,7 +388,19 @@ export default function StarLabel({ label, coreScreen, onClick, onHoverChange }:
         />
       </svg>
 
-      {/* Red dot button — positioned exactly at label.screenPosition (the SVG line endpoint) */}
+      {/* Vertical line: dot → upward to text */}
+      <div
+        className="absolute"
+        style={{
+          left: dotX,
+          top: dotY - starLineLen,
+          width: 1,
+          height: starLineLen - dotSize / 2 - 2,
+          background: `linear-gradient(to top, ${accentDim}, rgba(232,80,58,0.06), transparent)`,
+        }}
+      />
+
+      {/* Red dot button */}
       <button
         onClick={(e) => { e.stopPropagation(); onClick(label.entry.id); }}
         onMouseEnter={handleEnter}
@@ -442,34 +440,21 @@ export default function StarLabel({ label, coreScreen, onClick, onHoverChange }:
         />
       </button>
 
-      {/* Short connecting line segment from text to dot */}
-      <div
-        className="absolute h-px"
-        style={{
-          left: textOnLeft ? dotX - lineLength : dotX,
-          top: dotY,
-          width: lineLength,
-          background: textOnLeft
-            ? `linear-gradient(to left, ${accentDim}, rgba(232,80,58,0.08), transparent)`
-            : `linear-gradient(to right, ${accentDim}, rgba(232,80,58,0.08), transparent)`,
-        }}
-      />
-
-      {/* Label text — positioned next to the dot with the connecting line gap */}
+      {/* Label text — positioned above the dot, centered */}
       <button
         onClick={(e) => { e.stopPropagation(); onClick(label.entry.id); }}
         onMouseEnter={handleEnter}
         onMouseLeave={handleLeave}
-        className="absolute pointer-events-auto cursor-pointer"
+        className="absolute pointer-events-auto cursor-pointer flex flex-col items-center"
         style={{
-          left: dotX + textOffsetX,
-          top: dotY,
-          transform: `translate(${textOnLeft ? "-100%" : "0"}, -50%)`,
+          left: dotX,
+          top: dotY - starLineLen,
+          transform: "translate(-50%, -100%)",
           whiteSpace: "nowrap",
         }}
       >
         <span
-          className="font-orbitron text-[11px] tracking-wider transition-all duration-300 block"
+          className="font-orbitron text-[11px] tracking-wider transition-all duration-300"
           style={{
             color: hovered ? accent : "rgba(240,200,180,0.50)",
             ...(hovered ? { textShadow: `0 0 8px ${accentGlow}` } : {}),
@@ -478,7 +463,7 @@ export default function StarLabel({ label, coreScreen, onClick, onHoverChange }:
           {label.entry.name}
         </span>
         <span
-          className="font-noto text-[9px] transition-colors duration-300 block"
+          className="font-noto text-[9px] tracking-wider transition-colors duration-300"
           style={{ color: hovered ? "rgba(240,200,180,0.65)" : "rgba(200,150,130,0.25)" }}
         >
           {label.entry.nameCN}

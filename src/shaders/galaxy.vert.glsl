@@ -34,11 +34,10 @@ void main() {
     float r = length(targetPos.xy);
     vec3 scatterDir;
     if (r > 0.01) {
-      scatterDir = normalize(vec3(targetPos.xy, targetPos.z * 0.5));
+      scatterDir = normalize(vec3(targetPos.xy, targetPos.z * 0.05));
     } else {
       float ra = hash(aWaveOffset * 137.0) * 6.2832;
-      scatterDir = vec3(cos(ra), sin(ra), hash(aWaveOffset * 271.0) * 2.0 - 1.0);
-      scatterDir = normalize(scatterDir);
+      scatterDir = normalize(vec3(cos(ra), sin(ra), 0.0));
     }
 
     float chaos = hash(aWaveOffset * 73.0 + floor(aWaveOffset * 10.0) * 0.618);

@@ -6,6 +6,8 @@ interface RadarWidgetProps {
   coreScreen: { x: number; y: number };
   coreLabel: VisibleLabel | null;
   onReturn: () => void;
+  externalHoveredName?: string;
+  externalHoveredNameCN?: string;
 }
 
 // ─── Fibonacci Sphere point generator ──────────────────────────────
@@ -62,6 +64,8 @@ export default function RadarWidget({
   coreScreen,
   coreLabel,
   onReturn,
+  externalHoveredName,
+  externalHoveredNameCN,
 }: RadarWidgetProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -75,9 +79,26 @@ export default function RadarWidget({
   const targetStateRef = useRef<"idle" | "hover">("idle");
   const stateLerpRef = useRef(0); // 0=idle, 1=hover
 
+  // Click flash animation: 0→1 on click, decays back to 0
+  const clickFlashRef = useRef(0);
+
   const [hoverState, setHoverState] = useState<"idle" | "star" | "radar">("idle");
   const [hoveredName, setHoveredName] = useState("");
   const [hoveredNameCN, setHoveredNameCN] = useState("");
+
+  // Sync target state when external hover info changes (from StarLabel hover)
+  useEffect(() => {
+    if (externalHoveredName) {
+      targetStateRef.current = "hover";
+      setHoverState("star");
+      setHoveredName(externalHoveredName);
+      setHoveredNameCN(externalHoveredNameCN || "");
+    } else {
+      // When external hover clears, let coordinate-based detection take over next frame
+      targetStateRef.current = "idle";
+      setHoverState("idle");
+    }
+  }, [externalHoveredName, externalHoveredNameCN]);
 
   // Pre-compute static geometry
   const pointsDataRef = useRef<{
@@ -207,20 +228,42 @@ export default function RadarWidget({
 
       // ── Mouse turbulence: highly sensitive continuous 0..1 ──
       const rawSpeed = mouseSpeedRef.current;
-      // More aggressive mapping — tiny movements already register
       const targetTurb = Math.min(rawSpeed / SPEED_THRESHOLD, 1);
-      // Very fast rise on any movement, smooth exponential decay
       if (targetTurb > mouseTurbulenceRef.current) {
         mouseTurbulenceRef.current = lerp(mouseTurbulenceRef.current, targetTurb, 0.18);
       } else {
         mouseTurbulenceRef.current *= TURB_DECAY;
       }
-      const turb = mouseTurbulenceRef.current; // 0..1 continuous
+      const turb = mouseTurbulenceRef.current;
 
-      // Smoothly interpolate display state
+      // Smoothly interpolate hover display state
       const targetVal = targetStateRef.current === "hover" ? 1 : 0;
       stateLerpRef.current = lerp(stateLerpRef.current, targetVal, LERP_SPEED);
       const hoverBlend = stateLerpRef.current;
+
+      // ═══════════════════════════════════════════════════════════
+      // LOW-SATURATION SUBSTRATE GLOW — visual anchor, not a star
+      // ═══════════════════════════════════════════════════════════
+      const substrateR = SPHERE_RADIUS * 1.45;
+      const substrateGlow = ctx.createRadialGradient(cx, cy, SPHERE_RADIUS * 0.25, cx, cy, substrateR);
+      substrateGlow.addColorStop(0, `rgba(160,75,55,${lerp(0.10, 0.18, hoverBlend)})`);
+      substrateGlow.addColorStop(0.4, `rgba(140,65,50,${lerp(0.06, 0.10, hoverBlend)})`);
+      substrateGlow.addColorStop(0.7, `rgba(110,55,42,${lerp(0.025, 0.04, hoverBlend)})`);
+      substrateGlow.addColorStop(1, 'rgba(90,45,35,0)');
+      ctx.fillStyle = substrateGlow;
+      ctx.beginPath();
+      ctx.arc(cx, cy, substrateR, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Second softer outer aura
+      const outerAura = ctx.createRadialGradient(cx, cy, substrateR * 0.7, cx, cy, substrateR * 1.25);
+      outerAura.addColorStop(0, 'rgba(130,60,48,0)');
+      outerAura.addColorStop(0.5, `rgba(120,55,44,${lerp(0.01, 0.03, hoverBlend)})`);
+      outerAura.addColorStop(1, 'rgba(100,48,38,0)');
+      ctx.fillStyle = outerAura;
+      ctx.beginPath();
+      ctx.arc(cx, cy, substrateR * 1.25, 0, Math.PI * 2);
+      ctx.fill();
 
       // ── Sonar wave parameters ──
       const sonarWaveCount = 3;
@@ -232,9 +275,19 @@ export default function RadarWidget({
       // Color — unified red-orange
       const baseR = 232, baseG = 80, baseB = 58;
       const brighten = Math.round(hoverBlend * 30);
-      const dotColorBase = `${baseR + brighten},${baseG + Math.round(hoverBlend * 20)},${baseB}`;
+
+      // Click flash: decay toward 0 each frame (~1.5s visible flash)
+      clickFlashRef.current *= 0.96;
+      const flashVal = clickFlashRef.current;
+
+      // Lerp from red toward pure white
+      const flashR = Math.round(lerp(baseR + brighten, 255, flashVal));
+      const flashG = Math.round(lerp(baseG + Math.round(hoverBlend * 20), 255, flashVal));
+      const flashB = Math.round(lerp(baseB, 255, flashVal));
+      const dotColorBase = `${flashR},${flashG},${flashB}`;
+
       const lineColorAlpha = lerp(0.08, 0.22, hoverBlend);
-      const dotGlowAlpha = lerp(0.15, 0.45, hoverBlend);
+      const dotGlowAlpha = lerp(0.15, 0.45, hoverBlend) + flashVal * 0.70;
 
       // ═══════════════════════════════════════════════════════════
       // TURBULENCE-DRIVEN RADIAL SURFACE WAVES
@@ -383,8 +436,8 @@ export default function RadarWidget({
         const alpha = lerp(0.18, 0.40, hoverBlend) + depthW * lerp(0.55, 0.50, hoverBlend);
         const size = lerp(0.4, 0.7, hoverBlend) + depthW * lerp(1.0, 0.8, hoverBlend);
 
-        // Subtle glow (smaller to keep shell crisp)
-        const glowSize = size * lerp(1.5, 2.8, hoverBlend);
+        // Subtle glow (expands during click flash for bloom effect)
+        const glowSize = size * lerp(1.5, 2.8, hoverBlend) * (1 + flashVal * 1.8);
         const glowAlpha = dotGlowAlpha * alpha * lerp(0.15, 0.35, hoverBlend) * depthW;
         const grd = ctx.createRadialGradient(pt.px, pt.py, 0, pt.px, pt.py, glowSize);
         grd.addColorStop(0, `rgba(${dotColorBase},${glowAlpha})`);
@@ -445,6 +498,97 @@ export default function RadarWidget({
         ctx.stroke();
       }
 
+      // ═══════════════════════════════════════════════════════════
+      // TECH ORBITAL RINGS — sync with sphere rotation & sonar rhythm
+      // ═══════════════════════════════════════════════════════════
+      const orbitRingAlpha = lerp(0.22, 0.40, hoverBlend);
+      const orbitNodeAlpha = lerp(0.35, 0.55, hoverBlend);
+      const orbitDashOffset = t * 12; // flowing dash animation
+
+      // Helper: project a 3D circle (XY-plane) with X-tilt + Y-rotation → 2D points
+      const projectOrbit = (
+        radius: number, tiltAngle: number, yawAngle: number, segs = 100
+      ): Array<{ x: number; y: number; z: number }> => {
+        const cosT = Math.cos(tiltAngle), sinT = Math.sin(tiltAngle);
+        const cosY = Math.cos(yawAngle), sinY = Math.sin(yawAngle);
+        const out: Array<{ x: number; y: number; z: number }> = [];
+        for (let i = 0; i <= segs; i++) {
+          const a = (i / segs) * Math.PI * 2;
+          let x = Math.cos(a) * radius;
+          let y = Math.sin(a) * radius;
+          let z = 0;
+          // Tilt around X
+          const ty = y * cosT - z * sinT;
+          const tz = y * sinT + z * cosT;
+          y = ty; z = tz;
+          // Rotate around Y
+          const rx = x * cosY + z * sinY;
+          const rz = -x * sinY + z * cosY;
+          const scale = 1 / (1 + rz * 0.008);
+          out.push({ x: cx + rx * scale, y: cy + y * scale, z: rz });
+        }
+        return out;
+      };
+
+      // ── Orbit definitions ──
+      const sphereYaw = t * rotSpeed * 60;
+      const orbits = [
+        { r: SPHERE_RADIUS + 11, tilt: 0.35,  yaw: sphereYaw },
+        { r: SPHERE_RADIUS + 6,  tilt: 1.25,  yaw: sphereYaw * 1.4 + 0.8 },
+        { r: SPHERE_RADIUS + 13, tilt: -0.75, yaw: -sphereYaw * 0.65 + 2.1 },
+      ];
+
+      for (const orbit of orbits) {
+        const pts = projectOrbit(orbit.r, orbit.tilt, orbit.yaw);
+
+        // Full dashed ring
+        ctx.save();
+        ctx.setLineDash([3, 10]);
+        ctx.lineDashOffset = -orbitDashOffset;
+        ctx.strokeStyle = `rgba(${dotColorBase},${orbitRingAlpha})`;
+        ctx.lineWidth = 0.7;
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, pts[0].y);
+        for (let i = 1; i < pts.length; i++) {
+          ctx.lineTo(pts[i].x, pts[i].y);
+        }
+        ctx.stroke();
+
+        // Continuous underlay for glow
+        ctx.setLineDash([]);
+        ctx.strokeStyle = `rgba(${dotColorBase},${orbitRingAlpha * 0.5})`;
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, pts[0].y);
+        for (let i = 1; i < pts.length; i++) {
+          ctx.lineTo(pts[i].x, pts[i].y);
+        }
+        ctx.stroke();
+        ctx.restore();
+
+        // Small tech nodes along the orbit (front-facing only)
+        const nodeCount = 8;
+        for (let ni = 0; ni < nodeCount; ni++) {
+          const idx = Math.floor((ni / nodeCount) * pts.length) % pts.length;
+          const pt = pts[idx];
+          if (pt.z < -SPHERE_RADIUS * 0.3) continue; // skip back-facing
+          const nodeSize = 1.4 + hoverBlend * 0.5;
+          // Node glow
+          const ngrd = ctx.createRadialGradient(pt.x, pt.y, 0, pt.x, pt.y, nodeSize * 4);
+          ngrd.addColorStop(0, `rgba(${dotColorBase},${orbitNodeAlpha})`);
+          ngrd.addColorStop(1, 'rgba(0,0,0,0)');
+          ctx.fillStyle = ngrd;
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, nodeSize * 4, 0, Math.PI * 2);
+          ctx.fill();
+          // Node core
+          ctx.fillStyle = `rgba(${dotColorBase},${orbitNodeAlpha * 1.2})`;
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, nodeSize, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
       // Run hover detection
       detectHover();
 
@@ -456,10 +600,11 @@ export default function RadarWidget({
     return () => cancelAnimationFrame(animFrameRef.current);
   }, [detectHover, hoverState]);
 
-  // ─── Click handler ──────────────────────────────────────────────
+  // ─── Click handler with flash animation ─────────────────────────
   const handleClick = useCallback(
     (e: React.MouseEvent) => {
       e.stopPropagation();
+      clickFlashRef.current = 1; // trigger white flash
       onReturn();
     },
     [onReturn]
@@ -472,7 +617,7 @@ export default function RadarWidget({
       style={{ width: 180, height: 160 }}
     >
       {/* Hover label above radar — centered */}
-      {(hoverState === "star" || hoverState === "radar") && (
+      {(hoverState === "star" || hoverState === "radar" || externalHoveredName) && (
         <div
           className="absolute left-0 right-0 top-0 pointer-events-none flex flex-col items-center transition-opacity duration-300"
           style={{
@@ -481,7 +626,7 @@ export default function RadarWidget({
             opacity: 1,
           }}
         >
-          {hoverState === "star" && hoveredName && (
+          {(hoverState === "star" || (externalHoveredName && hoverState !== "radar")) && (
             <>
               <span
                 className="font-orbitron text-xs tracking-widest uppercase text-center"
@@ -490,17 +635,17 @@ export default function RadarWidget({
                   textShadow: "0 0 8px rgba(232,80,58,0.5), 0 0 16px rgba(232,80,58,0.2)",
                 }}
               >
-                {hoveredName}
+                {hoveredName || externalHoveredName}
               </span>
               <span
                 className="font-noto text-[10px] tracking-wider mt-0.5 text-center"
                 style={{ color: "rgba(240,120,90,0.65)" }}
               >
-                {hoveredNameCN}
+                {hoveredNameCN || externalHoveredNameCN}
               </span>
             </>
           )}
-          {hoverState === "radar" && (
+          {hoverState === "radar" && !externalHoveredName && (
             <span
               className="font-orbitron text-[11px] tracking-[0.2em] uppercase text-center"
               style={{
