@@ -70,6 +70,7 @@ export default function RadarWidget({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const mouseRef = useRef({ x: -9999, y: -9999, prevX: -9999, prevY: -9999 });
+  const externalHoveredRef = useRef(externalHoveredName);
   const mouseSpeedRef = useRef(0);      // raw mouse px/frame
   const mouseTurbulenceRef = useRef(0); // smoothed 0..1 turbulence
   const animFrameRef = useRef(0);
@@ -86,6 +87,11 @@ export default function RadarWidget({
   const [hoveredName, setHoveredName] = useState("");
   const [hoveredNameCN, setHoveredNameCN] = useState("");
 
+  // Keep ref in sync so detectHover can always read latest externalHoveredName
+  useEffect(() => {
+    externalHoveredRef.current = externalHoveredName;
+  }, [externalHoveredName]);
+
   // Sync target state when external hover info changes (from StarLabel hover)
   useEffect(() => {
     if (externalHoveredName) {
@@ -97,6 +103,8 @@ export default function RadarWidget({
       // When external hover clears, let coordinate-based detection take over next frame
       targetStateRef.current = "idle";
       setHoverState("idle");
+      setHoveredName("");
+      setHoveredNameCN("");
     }
   }, [externalHoveredName, externalHoveredNameCN]);
 
@@ -151,6 +159,9 @@ export default function RadarWidget({
   const detectHover = useCallback(() => {
     if (!containerRef.current) return;
 
+    // When external hover is active, skip name override — keep externalHoveredName
+    const isExternalActive = !!externalHoveredRef.current;
+
     const mx = mouseRef.current.x;
     const my = mouseRef.current.y;
 
@@ -176,8 +187,10 @@ export default function RadarWidget({
       if (Math.hypot(mx - sx, my - sy) < labelHitRadius) {
         targetStateRef.current = "hover";
         setHoverState("star");
-        setHoveredName(coreLabel.entry.name);
-        setHoveredNameCN(coreLabel.entry.nameCN);
+        if (!isExternalActive) {
+          setHoveredName(coreLabel.entry.name);
+          setHoveredNameCN(coreLabel.entry.nameCN);
+        }
         return;
       }
     }
@@ -188,8 +201,10 @@ export default function RadarWidget({
       if (Math.hypot(mx - sx, my - sy) < labelHitRadius) {
         targetStateRef.current = "hover";
         setHoverState("star");
-        setHoveredName(lbl.entry.name);
-        setHoveredNameCN(lbl.entry.nameCN);
+        if (!isExternalActive) {
+          setHoveredName(lbl.entry.name);
+          setHoveredNameCN(lbl.entry.nameCN);
+        }
         return;
       }
     }

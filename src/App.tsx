@@ -85,6 +85,8 @@ function App() {
     setShowBlur(false);
     setShowPanel(false);
     setIsLabelHovered(false);
+    setHoveredLabelName("");
+    setHoveredLabelNameCN("");
     setSelectedPlanetId(null);
     setStarTransitioning(true);
 
@@ -93,13 +95,14 @@ function App() {
     // 2. StarSystemView: disassemble + fade out
     setZoomToStarId(null);
     setStarSystemVisible(false);
+    // ✦ 提前恢复转速：不再等 1450ms，立即让 galaxy 恢复正常自转速度
+    setIsZooming(false);
 
     // Wait for exit animation (1.35s) + small buffer
     // then switch viewMode to unmount cleanly
     setTimeout(() => {
       setViewMode("galaxy");
       setSelectedStar(null);
-      setIsZooming(false);
       setStarTransitioning(false);
       setStarSystemVisible(true); // reset for next entry
     }, 1450);
@@ -176,6 +179,8 @@ function App() {
     (starId: string) => {
       if (viewMode === "starsystem" || isZooming) return;
       setIsLabelHovered(false); // Clear lingering hover state
+      setHoveredLabelName("");
+      setHoveredLabelNameCN("");
       setStarTransitioning(true);
       setSelectedStar(starId);
       setIsZooming(true);

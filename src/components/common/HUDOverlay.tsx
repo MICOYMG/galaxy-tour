@@ -24,7 +24,7 @@ export default function HUDOverlay({ viewMode, selectedStar }: HUDOverlayProps) 
               }`}
             />
             <h1 className="font-orbitron text-sm font-bold text-[#f0e0d8]/90 tracking-widest">
-              银河系探索器
+              遨游银河系 — 网页版
             </h1>
           </div>
           <span className="text-[#d0a090]/25 font-thin">|</span>

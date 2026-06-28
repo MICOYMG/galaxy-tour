@@ -158,6 +158,11 @@ export default function GalaxyCanvas({
       state.targetGalaxyOpacity = 1;
       state.targetBgStarOpacity = 1;
       state.targetScatter = 0;
+      // Re-enable drag immediately — don't wait for scatter finish
+      state.camera.controls.enabled = true;
+      state.camera.controls.autoRotate = true;
+      state.camera.controls.minDistance = state.defaultMinDist;
+      state.camera.controls.maxDistance = state.defaultMaxDist;
     }
   }, [zoomToStarId]);
 
@@ -265,9 +270,11 @@ export default function GalaxyCanvas({
       state.galaxyOpacity += (state.targetGalaxyOpacity - state.galaxyOpacity) * Math.min(opacityLerpSpeed * delta, 1);
       state.bgStarOpacity += (state.targetBgStarOpacity - state.bgStarOpacity) * Math.min(opacityLerpSpeed * delta, 1);
 
-      // ── SCATTER ANIMATION ── (slower when dispersing, faster when converging back)
-      const scatterLerpSpeed = state.isFadingBack ? 1.5 : 0.7;
+      // ── SCATTER ANIMATION ── (slower when dispersing, much faster when converging back so drag resumes quickly)
+      const scatterLerpSpeed = state.isFadingBack ? 5.0 : 0.7;
       state.currentScatter += (state.targetScatter - state.currentScatter) * Math.min(scatterLerpSpeed * delta, 1);
+      // Clamp close to target to avoid asymptotic stalemate
+      if (state.isFadingBack && state.currentScatter < 0.06) state.currentScatter = 0;
       if (state.galaxy) {
         updateGalaxyScatter(state.galaxy.material, state.currentScatter);
       }
@@ -303,9 +310,10 @@ export default function GalaxyCanvas({
         if (raw > 1) raw = 1;
         state.reverseProgress = raw;
 
-        // Camera zoom-out (reverse of expand): 1.0×dist → 0.05×dist
-        const t = 1 - Math.pow(1 - raw, 3); // easeOutCubic
-        const zoomFactor = 1.0 - t * 0.95;
+        // Camera zoom-out (reverse of expand): 1.0×dist → 0.03×dist
+        // ✦ easeInCubic: 先快后慢，制造"猛冲入"的穿梭感
+        const t = Math.pow(raw, 3);
+        const zoomFactor = 1.0 - t * 0.97;
         const targetDist = initialCameraDistance * zoomFactor;
         const dir = camera.camera.position.clone().normalize();
         const newPos = dir.multiplyScalar(targetDist);
@@ -319,22 +327,25 @@ export default function GalaxyCanvas({
         if (state.entryProgress < 0.002) state.entryProgress = 0.002;
         updateGalaxyUniforms(galaxy.material, elapsed, state.entryProgress);
 
-        // Fade out galaxy + star curtain as they shrink, so LoadingScreen takeover is seamless
-        state.targetGalaxyOpacity = 1.0 - t;
-        state.targetBgStarOpacity = 1.0 - t;
+        // ✦ 延迟淡出：前半段保持明亮，后半段才开始变暗，增强穿梭感
+        state.targetGalaxyOpacity = t < 0.5 ? 1.0 : 1.0 - (t - 0.5) * 2.0;
+
+        // ✦ 星幕 & 背景恒星加速旋转，配合相机制造"星星扑面而来"的穿梭感
+        if (galaxy.starCurtain) {
+          const warpBoost = 1.0 + t * 8.0;
+          galaxy.starCurtain.rotation.z += GALAXY_CONFIG.ROTATION_SPEED * warpBoost * 0.6;
+          galaxy.starCurtain.rotation.x += GALAXY_CONFIG.ROTATION_SPEED * warpBoost * 0.15;
+          galaxy.backgroundStars.rotation.z += GALAXY_CONFIG.ROTATION_SPEED * warpBoost * 0.4;
+        }
 
         if (raw >= 0.998) {
           state.reverseProgress = 1;
           state.entryProgress = 0.002;
           state.targetGalaxyOpacity = 0;
-          state.targetBgStarOpacity = 0;
           state.galaxyOpacity = 0;
-          state.bgStarOpacity = 0;
-          // Immediately sync material opacity to GPU — prevents flash on renderer.render()
+          // Immediately sync galaxy material opacity to GPU — prevents flash
           if (state.galaxy) {
             updateGalaxyOpacity(state.galaxy.material, 0);
-            (state.galaxy.backgroundStars.material as THREE.PointsMaterial).opacity = 0;
-            (state.galaxy.starCurtain.material as THREE.PointsMaterial).opacity = 0;
           }
           updateGalaxyUniforms(galaxy.material, elapsed, 0.002);
           // Defer isReversingWarp reset + callback to next rAF frame,
@@ -342,6 +353,9 @@ export default function GalaxyCanvas({
           // → skips the normal particle-update branch → no flicker
           requestAnimationFrame(() => {
             state.isReversingWarp = false;
+            // Re-enable controls so next entry to galaxy has drag working
+            state.camera.controls.enabled = true;
+            state.camera.controls.autoRotate = true;
             if (onReverseComplete) onReverseComplete();
           });
         }
@@ -372,6 +386,9 @@ export default function GalaxyCanvas({
           state.isPlayingExpand = false;
           state.camera.controls.minDistance = initialCameraDistance;
           state.camera.controls.maxDistance = initialCameraDistance;
+          // Ensure drag controls are enabled after warp completes
+          state.camera.controls.enabled = true;
+          state.camera.controls.autoRotate = true;
         }
       }
 
@@ -427,11 +444,20 @@ export default function GalaxyCanvas({
       state.currentSpeedMultiplier += (targetSpeedMul - state.currentSpeedMultiplier) * speedLerpFactor;
       state.currentAutoRotateSpeed += (targetAutoRotateSpeed - state.currentAutoRotateSpeed) * autoRotateLerpFactor;
 
-      if (galaxy.points && state.entryProgress > 0.05 && !state.isFadingToStar && state.galaxyOpacity > 0.05) {
-        galaxy.points.rotation.z += GALAXY_CONFIG.ROTATION_SPEED * state.currentSpeedMultiplier;
-        // Star curtain rotates slowly with the galaxy for depth perception
-        galaxy.starCurtain.rotation.z += GALAXY_CONFIG.ROTATION_SPEED * state.currentSpeedMultiplier * 0.15;
-        galaxy.starCurtain.rotation.x += GALAXY_CONFIG.ROTATION_SPEED * state.currentSpeedMultiplier * 0.04;
+      // ── 星幕 & 背景恒星：始终缓慢自转，提供环境流动感 ──
+      // 注意：reverse warp 动画在自己分支里单独管理转速（带 warpBoost），这里不再双写
+      if (galaxy.starCurtain && !state.isReversingWarp) {
+        const envRot = state.isFadingToStar ? 0.02 : state.currentSpeedMultiplier;
+        galaxy.starCurtain.rotation.z += GALAXY_CONFIG.ROTATION_SPEED * envRot * 0.15;
+        galaxy.starCurtain.rotation.x += GALAXY_CONFIG.ROTATION_SPEED * envRot * 0.04;
+        galaxy.backgroundStars.rotation.z += GALAXY_CONFIG.ROTATION_SPEED * envRot * 0.08;
+        galaxy.backgroundStars.rotation.y += GALAXY_CONFIG.ROTATION_SPEED * envRot * 0.05;
+      }
+
+      // ── 银河主体：只在展开状态下旋转 ──
+      if (galaxy.points && (state.entryProgress > 0.05 || state.isReversingWarp) && !state.isFadingToStar && (state.galaxyOpacity > 0.05 || state.isReversingWarp)) {
+        const rotMul = state.isReversingWarp ? 1.0 : state.currentSpeedMultiplier;
+        galaxy.points.rotation.z += GALAXY_CONFIG.ROTATION_SPEED * rotMul;
       }
 
       state.camera.controls.autoRotateSpeed = state.currentAutoRotateSpeed;

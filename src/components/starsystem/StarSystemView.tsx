@@ -936,8 +936,8 @@ export default function StarSystemView({ starId, visible = true, lang = "zh", on
   }, [visible]);
 
   return (
-    <div className="absolute inset-0 z-10">
-      <div ref={containerRef} className="absolute inset-0" style={{ pointerEvents: "auto" }} />
+    <div className="absolute inset-0 z-10" style={{ pointerEvents: visible ? "auto" : "none" }}>
+      <div ref={containerRef} className="absolute inset-0" style={{ pointerEvents: visible ? "auto" : "none" }} />
       <div ref={labelsRef} className="absolute inset-0" style={{ pointerEvents: "none" }} />
     </div>
   );
